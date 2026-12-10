@@ -748,3 +748,103 @@ class NotifyRouteTest(unittest.TestCase):
         with open(os.path.join(self.dir, srv.IDRAC_FILE), "w", encoding="utf-8") as f:
             json.dump({}, f)
         self.assertEqual(srv.hw_time_resolve(self.dir), (21, 30))
+
+
+class _Resp:
+    """urlopen 的最小替身（上下文管理器 + read）。"""
+    def __init__(self, body):
+        self._b = body.encode("utf-8")
+
+    def read(self):
+        return self._b
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+class WxProviderTest(unittest.TestCase):
+    """微信通道二选一：Server酱 / PushPlus。通道 id 仍是 sct，路由不变。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_default_is_sct(self):
+        cfg = srv.notify_load(self.dir)
+        self.assertEqual(cfg["wx_provider"], "sct")
+        self.assertEqual(cfg["push_key"], "")
+        self.assertEqual(srv.notify_public(cfg)["wx_provider"], "sct")
+
+    def test_save_pushplus_masks_token(self):
+        cfg, err = srv.notify_save(self.dir, {"sct_enabled": 1, "wx_provider": "pushplus",
+                                              "push_key": "pp-token-1"})
+        self.assertEqual(err, "")
+        self.assertEqual(cfg["wx_provider"], "pushplus")
+        pub = srv.notify_public(cfg)
+        self.assertEqual(pub["wx_provider"], "pushplus")
+        self.assertTrue(pub["push_key_set"])
+        self.assertNotIn("push_key", pub)          # 明文不回传
+        with open(os.path.join(self.dir, srv.NOTIFY_FILE), encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh)["push_key"], "pp-token-1")
+
+    def test_pushplus_without_token_rejected(self):
+        _, err = srv.notify_save(self.dir, {"sct_enabled": 1, "wx_provider": "pushplus"})
+        self.assertIn("PushPlus Token", err)
+
+    def test_sct_still_needs_sendkey(self):
+        _, err = srv.notify_save(self.dir, {"sct_enabled": 1, "wx_provider": "sct"})
+        self.assertIn("SendKey", err)
+
+    def test_unknown_provider_ignored(self):
+        cfg, _ = srv.notify_save(self.dir, {"wx_provider": "telegram"})
+        self.assertEqual(cfg["wx_provider"], "sct")
+
+    def test_empty_token_keeps_old(self):
+        srv.notify_save(self.dir, {"wx_provider": "pushplus", "push_key": "keep-me"})
+        cfg, _ = srv.notify_save(self.dir, {"push_key": ""})
+        self.assertEqual(cfg["push_key"], "keep-me")
+
+    def test_dispatch_by_provider(self):
+        with mock.patch.object(srv, "notify_sct_send", return_value=(True, "")) as a, \
+             mock.patch.object(srv, "notify_push_send", return_value=(True, "")) as b:
+            srv.notify_wx_send({"wx_provider": "sct"}, "t", "b")
+            srv.notify_wx_send({"wx_provider": "pushplus"}, "t", "b")
+            srv.notify_wx_send({}, "t", "b")        # 缺字段按 sct 兜底（老配置）
+        self.assertEqual(a.call_count, 2)
+        self.assertEqual(b.call_count, 1)
+
+    def test_push_send_success(self):
+        seen = {}
+
+        def fake_urlopen(req, timeout=0):
+            seen["url"] = req.full_url
+            seen["ctype"] = req.get_header("Content-type")
+            seen["body"] = json.loads(req.data.decode("utf-8"))
+            return _Resp('{"code":200,"msg":"请求成功"}')
+
+        with mock.patch.object(srv.urllib.request, "urlopen", side_effect=fake_urlopen):
+            ok, err = srv.notify_push_send({"push_key": "tk"}, "标题", "正文\n第二行")
+        self.assertTrue(ok, err)
+        self.assertEqual(seen["url"], "https://www.pushplus.plus/send")
+        self.assertIn("application/json", seen["ctype"])
+        self.assertEqual(seen["body"]["token"], "tk")
+        self.assertEqual(seen["body"]["template"], "txt")     # 纯文本要保留换行
+        self.assertEqual(seen["body"]["content"], "正文\n第二行")
+
+    def test_push_send_api_error(self):
+        with mock.patch.object(srv.urllib.request, "urlopen",
+                               return_value=_Resp('{"code":903,"msg":"token不能为空"}')):
+            ok, err = srv.notify_push_send({"push_key": "tk"}, "t", "b")
+        self.assertFalse(ok)
+        self.assertIn("token", err)
+
+    def test_push_send_without_token(self):
+        ok, err = srv.notify_push_send({}, "t", "b")
+        self.assertFalse(ok)
+        self.assertIn("Token", err)

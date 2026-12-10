@@ -4744,7 +4744,7 @@ cfgToggle('ec_fan_probe', '实验性 · EC 风扇读取', { hint: '通过硬件 
 { id: 'ups', title: 'UPS 电源', icon: 'battery',
 desc: '接在 NAS 上的 UPS（经 NUT 读取）：实时读数、电池健康、历史曲线、断电告警与关机保护。启用后顶部导航会出现「电源」页；未启用时不读 UPS、不记历史、不发通知。',
 custom: renderUps },
-{ id: 'notify', title: '通知', icon: 'bell', desc: '只配「怎么发」：邮件与微信（Server酱）两个通道，各自填账号、各自开关。哪件事要通知、发到哪个通道，在硬盘巡检 / iDRAC / UPS 各自的设置里选。', custom: renderNotify },
+{ id: 'notify', title: '通知', icon: 'bell', desc: '只配「怎么发」：邮件与微信两个通道，各自填账号、各自开关；微信支持 Server酱 / PushPlus 二选一。哪件事要通知、发到哪个通道，在硬盘巡检 / iDRAC / UPS 各自的设置里选。', custom: renderNotify },
 { id: 'idrac', title: 'iDRAC', icon: 'server', desc: '戴尔服务器带外管理：直连 iDRAC 读风扇转速、温度、功耗与硬件日志（只读，不改服务器任何设置）。未启用时这里只留一行开关。', custom: renderIdrac },
 { id: 'ignored', title: '已忽略的提醒', icon: 'eye-off', desc: '在 健康检查 中忽略的问题会列在这里：不计入健康分与首页结论；问题状态发生变化（如重映射扇区数增加、级别从留意升为严重、未运行的容器变化）时会自动重新提醒。', custom: renderIgnored },
 { id: 'look', title: '外观', icon: 'palette', items: [
@@ -4960,30 +4960,33 @@ if (!r) return N_CH.map(([c]) => c);
 return (r[feature] || []).slice();
 };
 function renderNotify(card) {
-card.innerHTML = `<div class="note info notify-note">${ic('bell')}<span><b>这里只配置「怎么发」</b>：邮件与微信（Server酱）两个通道，各自填账号、各自开关，填完点下面的「保存」。<br>
+card.innerHTML = `<div class="note info notify-note">${ic('bell')}<span><b>这里只配置「怎么发」</b>：邮件与微信两个通道，各自填账号、各自开关；微信支持 Server酱 / PushPlus 二选一。关掉的通道，下面的设置会自动收起。<br>
 至于<b>哪件事要通知、发到哪个通道</b>，在各功能自己的设置里选：<b>网络与硬盘 → 通知方式</b>、<b>iDRAC → 通知方式</b>、<b>UPS 电源 → 通知方式</b>。那里一个都不选，该功能就不发通知。</span></div>
 <div class="set-row inline"><div><div class="lbl">邮件通知</div><div class="hint" data-ref="hMail"></div></div><div class="ctl"><span class="test-msg" data-ref="mMail"></span><button class="btn" type="button" data-ref="tMail">发送测试</button><button class="switch" type="button" role="switch" aria-checked="false" data-ref="swMail" aria-label="邮件通知"></button></div></div>
-<div class="set-row"><div><div class="lbl">邮箱服务商</div><div class="hint">选择后自动填入服务器、端口与加密方式</div></div><div class="ctl" data-ref="segP"></div></div>
-<div class="set-row"><div><div class="lbl">服务器与端口</div><div class="hint">QQ / 163 等需在邮箱网页端开启 SMTP 服务</div></div><div class="ctl" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><input class="textfield mono" style="width:190px" data-ref="host" placeholder="smtp.qq.com" spellcheck="false" aria-label="SMTP 服务器"><input class="textfield mono" style="width:86px" type="number" min="1" max="65535" data-ref="port" aria-label="SMTP 端口"><span data-ref="segSec"></span></div></div>
-<div class="set-row"><div><div class="lbl">发件账号</div><div class="hint">完整邮箱地址，同时作为发件人</div></div><div class="ctl"><input class="textfield" data-ref="user" placeholder="you@qq.com" spellcheck="false" autocomplete="username" aria-label="发件账号"></div></div>
-<div class="set-row"><div><div class="lbl">授权码</div><div class="hint" data-ref="hPw"></div></div><div class="ctl"><input class="textfield" type="password" data-ref="pw" placeholder="邮箱授权码" autocomplete="new-password" aria-label="授权码"></div></div>
-<div class="set-row"><div><div class="lbl">收件人</div><div class="hint">多个地址用英文逗号分隔</div></div><div class="ctl"><input class="textfield" data-ref="to" placeholder="you@qq.com" spellcheck="false" aria-label="收件人"></div></div>
-<div class="set-row inline"><div><div class="lbl">微信通知（Server酱）</div><div class="hint">sct.ftqq.com 注册并关注「方糖」服务号后复制 SendKey；免费版每天 5 条</div></div><div class="ctl"><span class="test-msg" data-ref="mSct"></span><button class="btn" type="button" data-ref="tSct">发送测试</button><button class="switch" type="button" role="switch" aria-checked="false" data-ref="swSct" aria-label="微信通知"></button></div></div>
-<div class="set-row"><div><div class="lbl">SendKey</div><div class="hint" data-ref="hKey"></div></div><div class="ctl"><input class="textfield mono" type="password" data-ref="sctkey" placeholder="SCT…" autocomplete="new-password" aria-label="SendKey"></div></div>
+<div class="set-row" data-dep="mail"><div><div class="lbl">邮箱服务商</div><div class="hint">选择后自动填入服务器、端口与加密方式</div></div><div class="ctl" data-ref="segP"></div></div>
+<div class="set-row" data-dep="mail"><div><div class="lbl">服务器与端口</div><div class="hint">QQ / 163 等需在邮箱网页端开启 SMTP 服务</div></div><div class="ctl" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><input class="textfield mono" style="width:190px" data-ref="host" placeholder="smtp.qq.com" spellcheck="false" aria-label="SMTP 服务器"><input class="textfield mono" style="width:86px" type="number" min="1" max="65535" data-ref="port" aria-label="SMTP 端口"><span data-ref="segSec"></span></div></div>
+<div class="set-row" data-dep="mail"><div><div class="lbl">发件账号</div><div class="hint">完整邮箱地址，同时作为发件人</div></div><div class="ctl"><input class="textfield" data-ref="user" placeholder="you@qq.com" spellcheck="false" autocomplete="username" aria-label="发件账号"></div></div>
+<div class="set-row" data-dep="mail"><div><div class="lbl">授权码</div><div class="hint" data-ref="hPw"></div></div><div class="ctl"><input class="textfield" type="password" data-ref="pw" placeholder="邮箱授权码" autocomplete="new-password" aria-label="授权码"></div></div>
+<div class="set-row" data-dep="mail"><div><div class="lbl">收件人</div><div class="hint">多个地址用英文逗号分隔</div></div><div class="ctl"><input class="textfield" data-ref="to" placeholder="you@qq.com" spellcheck="false" aria-label="收件人"></div></div>
+<div class="set-row inline"><div><div class="lbl">微信通知</div><div class="hint" data-ref="hWx"></div></div><div class="ctl"><span class="test-msg" data-ref="mSct"></span><button class="btn" type="button" data-ref="tSct">发送测试</button><button class="switch" type="button" role="switch" aria-checked="false" data-ref="swSct" aria-label="微信通知"></button></div></div>
+<div class="set-row" data-dep="sct"><div><div class="lbl">推送方式</div><div class="hint">二选一：只发选中的那家</div></div><div class="ctl" data-ref="segWx"></div></div>
+<div class="set-row" data-dep="sct" data-ref="rowKey"><div><div class="lbl">SendKey</div><div class="hint" data-ref="hKey"></div></div><div class="ctl"><input class="textfield mono" type="password" data-ref="sctkey" placeholder="SCT…" autocomplete="new-password" aria-label="SendKey"></div></div>
+<div class="set-row" data-dep="sct" data-ref="rowPush"><div><div class="lbl">PushPlus Token</div><div class="hint" data-ref="hPush"></div></div><div class="ctl"><input class="textfield mono" type="password" data-ref="pushkey" placeholder="pushplus 的 token" autocomplete="new-password" aria-label="PushPlus Token"></div></div>
 <div class="set-row"><div><div class="lbl">保存设置</div><div class="hint" data-ref="hMsg"></div></div><div class="ctl"><button class="btn primary" type="button" data-ref="save">保存</button></div></div>`;
 const x = collect(card);
 const f = { enabled: 0, provider: 'qq', host: '', port: 465, secure: 'ssl', user: '', to: '',
-password: '', sct_enabled: 0, sct_key: '' };
+password: '', sct_enabled: 0, sct_key: '', wx_provider: 'sct', push_key: '' };
 const segP = makeSeg(NOTIFY_PROVIDERS.map(p => [p[0], p[1]]), 'qq', v => {
 f.provider = v;
 const pv = NOTIFY_PROVIDERS.find(p => p[0] === v);
 if (pv && pv[2]) { f.host = pv[2]; f.port = pv[3]; f.secure = pv[4]; x.host.value = pv[2]; x.port.value = pv[3]; segSec.set(pv[4]); }
 }, 'sm');
 const segSec = makeSeg([['ssl', 'SSL'], ['starttls', 'STARTTLS'], ['none', '不加密']], 'ssl', v => { f.secure = v; }, 'sm');
-x.segP.append(segP); x.segSec.append(segSec);
+const segWx = makeSeg([['sct', 'Server酱'], ['pushplus', 'PushPlus']], 'sct', v => { f.wx_provider = v; sync(); }, 'sm');
+x.segP.append(segP); x.segSec.append(segSec); x.segWx.append(segWx);
 const bind = (el, k, num) => el.addEventListener('input', () => { f[k] = num ? (parseInt(el.value, 10) || 0) : el.value; });
 bind(x.host, 'host'); bind(x.port, 'port', true); bind(x.user, 'user'); bind(x.to, 'to');
-bind(x.pw, 'password'); bind(x.sctkey, 'sct_key');
+bind(x.pw, 'password'); bind(x.sctkey, 'sct_key'); bind(x.pushkey, 'push_key');
 const setSw = (el, k) => el.addEventListener('click', () => {
 const on = el.getAttribute('aria-checked') !== 'true';
 el.setAttribute('aria-checked', String(on)); f[k] = on ? 1 : 0; sync();
@@ -4992,6 +4995,13 @@ setSw(x.swMail, 'enabled'); setSw(x.swSct, 'sct_enabled');
 const stamp = ts => { try { return new Date(ts * 1000).toLocaleString('zh-CN', { hour12: false }); } catch (e) { return ''; } };
 function sync() {
 const n = NB || {};
+const mailOn = !!+f.enabled, wxOn = !!+f.sct_enabled;
+$$('[data-dep="mail"]', card).forEach(el => { el.hidden = !mailOn; });
+$$('[data-dep="sct"]', card).forEach(el => { el.hidden = !wxOn; });
+x.rowKey.hidden = !wxOn || f.wx_provider !== 'sct';
+x.rowPush.hidden = !wxOn || f.wx_provider !== 'pushplus';
+segWx.set(f.wx_provider);
+x.tMail.disabled = !mailOn; x.tSct.disabled = !wxOn;
 x.swMail.setAttribute('aria-checked', String(!!+f.enabled));
 x.swSct.setAttribute('aria-checked', String(!!+f.sct_enabled));
 segP.set(f.provider); segSec.set(f.secure);
@@ -5001,11 +5011,14 @@ if (document.activeElement !== x.user) x.user.value = f.user || '';
 if (document.activeElement !== x.to) x.to.value = f.to || '';
 x.pw.placeholder = n.password_set ? '已保存 · 留空不修改' : '邮箱授权码';
 x.sctkey.placeholder = n.sct_key_set ? '已保存 · 留空不修改' : 'SCT 开头的 SendKey';
+x.pushkey.placeholder = n.push_key_set ? '已保存 · 留空不修改' : 'pushplus 的 token';
 setText(x.hMail, +f.enabled
 ? (n.password_set && f.user && f.to ? '已开启：选了「邮件」的功能会发到这个邮箱' : '已开启，保存前请补全账号、授权码与收件人')
 : '关闭：所有功能都发不出邮件');
 setText(x.hPw, n.password_set ? '已保存过授权码，留空表示不修改' : '邮箱网页端「账户 → POP3/SMTP」开启后生成的授权码，不是登录密码');
-setText(x.hKey, n.sct_key_set ? '已保存过 SendKey，留空表示不修改' : '服务酱 SendKey，可在 sct.ftqq.com 的 SendKey 页复制');
+setText(x.hKey, n.sct_key_set ? '已保存过 SendKey，留空表示不修改' : '服务酱 SendKey，可在 sct.ftqq.com 的 SendKey 页复制；免费版每天 5 条');
+setText(x.hPush, n.push_key_set ? '已保存过 Token，留空表示不修改' : 'PushPlus 的 token：pushplus.plus 扫码登录后复制；账号需实名认证才能发消息');
+setText(x.hWx, wxOn ? `已开启：使用 ${f.wx_provider === 'pushplus' ? 'PushPlus' : 'Server酱'}` : '关闭：所有功能都发不出微信消息');
 const last = n.last || {};
 setText(x.hMsg, n.load_error ? '读取配置失败：' + n.load_error : last.ts
 ? `上次推送 ${stamp(last.ts)} · ${last.ok ? '成功' : '失败：' + ((last.channels && Object.values(last.channels).filter(c => c && !c.ok).map(c => c.err).join('；')) || '未知错误')}`
@@ -5014,14 +5027,15 @@ setText(x.hMsg, n.load_error ? '读取配置失败：' + n.load_error : last.ts
 async function doSave() {
 x.save.disabled = true;
 const body = { enabled: f.enabled, provider: f.provider, host: f.host, port: f.port, secure: f.secure,
-user: f.user, to: f.to, sct_enabled: f.sct_enabled };
+user: f.user, to: f.to, sct_enabled: f.sct_enabled, wx_provider: f.wx_provider };
 if (f.password) body.password = f.password;
 if (f.sct_key) body.sct_key = f.sct_key;
+if (f.push_key) body.push_key = f.push_key;
 try {
 const j = await API.post('/api/notify/save', body);
 if (!j || !j.ok) throw new Error((j && j.error) || '未知错误');
 NB = Object.assign(await loadNotify(true), { last: (NB || {}).last || {} });
-f.password = ''; f.sct_key = ''; x.pw.value = ''; x.sctkey.value = '';
+f.password = ''; f.sct_key = ''; f.push_key = ''; x.pw.value = ''; x.sctkey.value = ''; x.pushkey.value = '';
 toast('通知配置已保存', { key: 'save' }); flashRow(x.save.closest('.set-row'));
 } catch (e) { toast('保存失败 · ' + String(e.message).slice(0, 80), { icon: 'alert', ms: 5000 }); }
 x.save.disabled = false; sync();
@@ -5033,7 +5047,8 @@ try {
 const j = await API.post('/api/notify/test', { channel: kind });
 if (j && j.ok) {
 setText(msg, '已发送');
-toast(name + '测试消息已发出，请查看' + (kind === 'mail' ? '邮箱收件箱' : '「方糖」服务号消息'), { icon: 'check', ms: 5000 });
+toast(name + '测试消息已发出，请查看' + (kind === 'mail' ? '邮箱收件箱'
+: (f.wx_provider === 'pushplus' ? ' PushPlus（微信）消息' : '「方糖」服务号消息')), { icon: 'check', ms: 5000 });
 } else {
 setText(msg, '');
 toast(name + '测试失败 · ' + String(((j && j.error) || '未知错误')).slice(0, 100), { icon: 'alert', ms: 7000 });

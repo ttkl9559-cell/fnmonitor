@@ -3687,16 +3687,19 @@ NOTIFY_PROVIDERS = (
 NOTIFY_DEFAULT = {"enabled": 0, "provider": "qq", "host": "smtp.qq.com", "port": 465,
                   "secure": "ssl", "user": "", "password": "", "sender": "", "to": "",
                   "sct_enabled": 0, "sct_key": "",
+                  "wx_provider": "sct", "push_key": "",
                   # 硬件告警（SEL 硬件日志 + iDRAC 实时风扇/温度/电源）单独一组：
                   # 默认关闭，开启了也只在你指定的时刻统一发一封，恢复的不发、没恢复的才发
                   "hw_enabled": 0, "hw_time": "08:00"}
-NOTIFY_SECRET_KEYS = ("password", "sct_key")
+NOTIFY_SECRET_KEYS = ("password", "sct_key", "push_key")
 
 # 通知拆成两件互不相干的事：
 #   ① 「设置 → 通知」只配通道本身（邮件 / 微信 Server酱）——账号、授权码、收件人；
 #   ② 每个会发消息的功能自己选发到哪几个通道（routes），留空 = 该功能不发。
 # 这样加一个新功能只要往 NOTIFY_FEATURES 里加一行，不用再往通知页塞开关。
 NOTIFY_CHANNELS = (("mail", "邮件"), ("sct", "微信"))
+# 微信通道二选一：只发「当前选中的那家」。通道 id 仍是 sct，路由与老配置都不用动
+NOTIFY_WX_PROVIDERS = (("sct", "Server酱"), ("pushplus", "PushPlus"))
 NOTIFY_FEATURES = (
     ("disk", "硬盘巡检"),
     ("ups", "UPS 电源"),
@@ -3804,7 +3807,9 @@ def notify_load(data_dir):
         cfg["hw_time"] = "%02d:%02d" % (hh, mm)
     if str(user.get("provider") or "") in [p[0] for p in NOTIFY_PROVIDERS]:
         cfg["provider"] = str(user["provider"])
-    for k in ("host", "user", "sender", "to", "password", "sct_key"):
+    if str(user.get("wx_provider") or "").lower() in [p[0] for p in NOTIFY_WX_PROVIDERS]:
+        cfg["wx_provider"] = str(user["wx_provider"]).lower()
+    for k in ("host", "user", "sender", "to", "password", "sct_key", "push_key"):
         if k in user:
             cfg[k] = str(user[k] or "")
     if "port" in user:
@@ -3823,6 +3828,8 @@ def notify_public(cfg):
     out = {k: v for k, v in cfg.items() if k not in NOTIFY_SECRET_KEYS}
     out["password_set"] = bool(cfg.get("password"))
     out["sct_key_set"] = bool(cfg.get("sct_key"))
+    out["push_key_set"] = bool(cfg.get("push_key"))
+    out["wx_provider"] = cfg.get("wx_provider") or "sct"
     out["channels"] = [{"id": c, "label": l,
                         "on": bool(cfg.get("enabled" if c == "mail" else "sct_enabled"))}
                        for c, l in NOTIFY_CHANNELS]
@@ -3883,6 +3890,10 @@ def notify_save(data_dir, data, cur=None):
         s = str(data["secure"] or "").lower()
         if s in ("ssl", "starttls", "none"):
             cfg["secure"] = s
+    if "wx_provider" in data:
+        wp = str(data["wx_provider"] or "").lower()
+        if wp in [x[0] for x in NOTIFY_WX_PROVIDERS]:
+            cfg["wx_provider"] = wp
     for k, n in (("user", 128), ("sender", 128), ("to", 400)):
         if k in data:
             cfg[k] = clean_text(data[k], n)
@@ -3892,6 +3903,10 @@ def notify_save(data_dir, data, cur=None):
         cfg["password"] = str(data["password"])[:256]
     if str(data.get("sct_key") or ""):
         cfg["sct_key"] = str(data["sct_key"])[:256]
+    if str(data.get("push_key") or ""):
+        cfg["push_key"] = str(data["push_key"])[:256]
+    if data.get("clear_push_key"):
+        cfg["push_key"] = ""
     if data.get("clear_password"):
         cfg["password"] = ""
     if data.get("clear_sct_key"):
@@ -3909,8 +3924,12 @@ def notify_save(data_dir, data, cur=None):
                                       ("授权码", cfg.get("password")), ("收件人", cfg.get("to"))) if not ok]
         if miss:
             return cfg, "邮件通知缺少：%s" % "、".join(miss)
-    if cfg.get("sct_enabled") and not cfg.get("sct_key"):
-        return cfg, "微信通知缺少 SendKey"
+    if cfg.get("sct_enabled"):
+        wp = cfg.get("wx_provider") or "sct"
+        if wp == "pushplus" and not cfg.get("push_key"):
+            return cfg, "微信通知缺少 PushPlus Token"
+        if wp == "sct" and not cfg.get("sct_key"):
+            return cfg, "微信通知缺少 SendKey"
     write_json_secure(os.path.join(data_dir, NOTIFY_FILE), cfg)
     return cfg, ""
 
@@ -4004,6 +4023,38 @@ def notify_sct_send(cfg, title, desp):
         return False, str(j.get("message") or raw[:80] or "未知错误")
     except Exception as e:
         return False, str(e)
+
+
+def notify_push_send(cfg, title, content):
+    """PushPlus：POST https://www.pushplus.plus/send（JSON）。返回 (成功, 错误描述)。
+
+    PushPlus 默认 template=html，会把换行压掉；告警正文是纯文本分行，所以用 txt。"""
+    key = (cfg.get("push_key") or "").strip()
+    if not key:
+        return False, "未配置 PushPlus Token"
+    payload = json.dumps({"token": key, "title": title, "content": content,
+                          "template": "txt"}, ensure_ascii=False).encode("utf-8")
+    try:
+        req = urllib.request.Request("https://www.pushplus.plus/send", data=payload, method="POST")
+        req.add_header("Content-Type", "application/json")
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            raw = resp.read().decode("utf-8", "replace")
+        try:
+            j = json.loads(raw)
+        except Exception:
+            j = {}
+        if j.get("code") == 200:
+            return True, ""
+        return False, str(j.get("msg") or raw[:80] or "未知错误")
+    except Exception as e:
+        return False, str(e)
+
+
+def notify_wx_send(cfg, title, body):
+    """微信通道：按 wx_provider 走 Server酱 或 PushPlus（二选一，只发一家）。"""
+    if (cfg.get("wx_provider") or "sct").lower() == "pushplus":
+        return notify_push_send(cfg, title, body)
+    return notify_sct_send(cfg, title, body)
 
 
 def notify_lan_ip():
@@ -4133,7 +4184,7 @@ def notify_send_all(cfg, subject, body, feature=None):
         if c == "mail":
             ok, err = notify_mail_send(cfg, subject, body)
         else:
-            ok, err = notify_sct_send(cfg, subject, body)
+            ok, err = notify_wx_send(cfg, subject, body)
         res[c] = {"ok": ok, "err": "" if ok else notify_short_err(err)}
         ok_all = ok_all and ok
     return ok_all, res
@@ -4609,14 +4660,15 @@ def notify_test(data_dir, channel="all"):
     subject, body = notify_build([{"act": "new", "dev": "sdz", "d": sample[0],
                                    "text": sample[0]["detail"]}], time.time())
     subject = "【测试】" + subject
+    wx_name = "PushPlus" if (cfg.get("wx_provider") or "sct") == "pushplus" else "Server酱"
     body = "这是一条来自飞牛监控「设置 → 通知」的测试消息，收到即表示%s通道配置可用。\n\n" % (
-        "邮件" if ch == "mail" else "微信") + body
+        "邮件" if ch == "mail" else "微信（%s）" % wx_name) + body
     res = {}
     for c in want:
         if c == "mail":
             ok, err = notify_mail_send(cfg, subject, body)
         else:
-            ok, err = notify_sct_send(cfg, subject, body)
+            ok, err = notify_wx_send(cfg, subject, body)
         res[c] = {"ok": ok, "err": "" if ok else notify_short_err(err)}
     ok = all(v.get("ok") for v in res.values())
     return {"ok": ok, "channels": res, "channel": ch,
