@@ -10910,6 +10910,7 @@ class UpdateManager:
         self._job = None
         self._last_check = 0.0
         self._cache = None            # 最近一次 check() 完整结果（30 分钟缓存）
+        self._api_block_until = 0.0   # API 配额耗尽后的熔断截止时刻（见 _api_release）
         self._status = {"last_check": "", "latest": "", "has_update": False,
                         "downloading": False, "installing": False, "downloaded_file": "",
                         "download_dir": "", "error": ""}
@@ -10930,11 +10931,28 @@ class UpdateManager:
         with self._lock:
             return dict(self._status)
 
-    def _fnpack_sha256(self, version, arch):
-        """从仓库 fnpack.json（直连 raw.githubusercontent.com，不经镜像）读取指定版本的 sha256。"""
-        url = "https://raw.githubusercontent.com/%s/main/fnpack.json" % UPDATE_REPO
+    def _official_sha256(self, version, arch):
+        """取指定版本的官方 sha256。
+
+        先读本仓库的 `release-index.json`（发版时随包写入，结构最简），
+        再回退上游的 `fnpack.json`。两个都走 raw.githubusercontent.com——
+        它不受 api.github.com 每小时 60 次的配额限制，限流期间照样能拿到校验值，
+        「检查更新」因此不会因为拿不到 digest 而拒绝下载。"""
+        base = "https://raw.githubusercontent.com/%s/main/" % UPDATE_REPO
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "fnmonitor"})
+            req = urllib.request.Request(base + "release-index.json",
+                                         headers={"User-Agent": "fnmonitor"})
+            with urllib.request.urlopen(req, timeout=12) as r:
+                data = json.loads(r.read(1024 * 1024).decode("utf-8", "ignore"))
+            rel = ((data.get("releases") or {}).get(version) or {}).get(arch) or {}
+            sha = str(rel.get("sha256") or "").lower()
+            if _SHA256_RE.match(sha):
+                return sha
+        except Exception:
+            pass
+        try:
+            req = urllib.request.Request(base + "fnpack.json",
+                                         headers={"User-Agent": "fnmonitor"})
             with urllib.request.urlopen(req, timeout=15) as r:
                 data = json.loads(r.read(4 * 1024 * 1024).decode("utf-8", "ignore"))
             for app in (data.get("apps") or {}).values():
@@ -10945,6 +10963,88 @@ class UpdateManager:
         except Exception:
             pass
         return ""
+
+    def _api_release(self):
+        """读 GitHub 最新 Release。**未认证时是每 IP 每小时 60 次**，很容易打满。"""
+        req = urllib.request.Request(
+            "https://api.github.com/repos/%s/releases/latest" % UPDATE_REPO,
+            headers={"Accept": "application/vnd.github+json", "User-Agent": "fnmonitor"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return json.loads(r.read(8 * 1024 * 1024).decode("utf-8", "ignore"))
+
+    def _apply_release(self, rel, arch, info):
+        """把 Release JSON 填进 info：版本号 / 说明 / 安装包地址 / 官方 sha256。"""
+        latest = str(rel.get("tag_name") or "").lstrip("vV")
+        if not re.match(r"^\d+(\.\d+){1,3}$", latest):
+            raise ValueError("Release 版本号格式异常: %s" % latest[:40])
+        info["ok"] = True
+        info["latest"] = latest
+        info["has_update"] = _ver_tuple(latest) > _ver_tuple(VERSION)
+        info["notes"] = str(rel.get("body") or "")[:3000]
+        info["published_at"] = str(rel.get("published_at") or "")[:40]
+        hu = str(rel.get("html_url") or "")
+        if hu.startswith("https://github.com/"):
+            info["html_url"] = hu
+        # 只接受精确命名的当前架构安装包（去掉旧版「任一同平台包」兜底）
+        want = "fnmonitor-%s-%s.fpk" % (latest, arch)
+        for a in rel.get("assets") or []:
+            if str(a.get("name")) == want:
+                url = str(a.get("browser_download_url") or "")
+                if not url.startswith("https://github.com/"):
+                    break
+                digest = str(a.get("digest") or "").lower()
+                digest = digest[7:] if digest.startswith("sha256:") else ""
+                src = "github"
+                if not _SHA256_RE.match(digest):
+                    digest, src = self._official_sha256(latest, arch), "release-index.json"
+                info["asset"] = {"name": want, "size": int(a.get("size") or 0),
+                                 "download_url": url,
+                                 "digest": digest if _SHA256_RE.match(digest or "") else "",
+                                 "digest_source": src if digest else ""}
+                break
+        return info
+
+    def _latest_tag(self):
+        """`/releases/latest` 是纯 302 跳转，走网页侧，**不吃 API 配额**。
+
+        直接从跳转后的地址取 tag，比读 HTML 稳，也不用解析页面。"""
+        req = urllib.request.Request("https://github.com/%s/releases/latest" % UPDATE_REPO,
+                                     method="HEAD", headers={"User-Agent": "fnmonitor"})
+        with urllib.request.urlopen(req, timeout=12) as r:
+            final = r.geturl() or ""
+        m = re.search(r"/releases/tag/([^/?#]+)", final)
+        return m.group(1) if m else ""
+
+    def _apply_redirect(self, arch, info):
+        """API 不可用（限流 / 超时 / 被墙）时的兜底：只取版本号。
+
+        资产地址按 GitHub 的固定规则拼出来，sha256 从仓库里的 release-index.json 取
+        （raw.githubusercontent.com 不受 API 限流影响）。代价是拿不到 Release 正文，
+        更新说明留空——前端会自己把那一块隐藏掉。"""
+        try:
+            tag = self._latest_tag()
+            if not tag:
+                return "取不到最新版本号"
+            latest = tag.lstrip("vV")
+            if not re.match(r"^\d+(\.\d+){1,3}$", latest):
+                return "版本号格式异常: %s" % latest[:40]
+            info["ok"] = True
+            info["latest"] = latest
+            info["has_update"] = _ver_tuple(latest) > _ver_tuple(VERSION)
+            info["notes"] = ""
+            info["html_url"] = "https://github.com/%s/releases/tag/%s" % (UPDATE_REPO, tag)
+            want = "fnmonitor-%s-%s.fpk" % (latest, arch)
+            digest = self._official_sha256(latest, arch)
+            if _SHA256_RE.match(digest or ""):
+                info["asset"] = {"name": want, "size": 0,
+                                 "download_url": "https://github.com/%s/releases/download/%s/%s"
+                                                 % (UPDATE_REPO, tag, want),
+                                 "digest": digest, "digest_source": "release-index.json"}
+            else:
+                info["asset"] = None
+            return ""
+        except Exception as e:
+            return str(e)[:200]
 
     # ---- 检查 ----
     def check(self, force=False):
@@ -10957,42 +11057,26 @@ class UpdateManager:
                 "has_update": False, "notes": "", "published_at": "", "html_url":
                 "https://github.com/%s/releases/latest" % UPDATE_REPO,
                 "asset": None, "error": ""}
-        try:
-            req = urllib.request.Request(
-                "https://api.github.com/repos/%s/releases/latest" % UPDATE_REPO,
-                headers={"Accept": "application/vnd.github+json", "User-Agent": "fnmonitor"})
-            with urllib.request.urlopen(req, timeout=10) as r:
-                rel = json.loads(r.read(8 * 1024 * 1024).decode("utf-8", "ignore"))
-            latest = str(rel.get("tag_name") or "").lstrip("vV")
-            if not re.match(r"^\d+(\.\d+){1,3}$", latest):
-                raise ValueError("Release 版本号格式异常: %s" % latest[:40])
-            info["ok"] = True
-            info["latest"] = latest
-            info["has_update"] = _ver_tuple(latest) > _ver_tuple(VERSION)
-            info["notes"] = str(rel.get("body") or "")[:3000]
-            info["published_at"] = str(rel.get("published_at") or "")[:40]
-            hu = str(rel.get("html_url") or "")
-            if hu.startswith("https://github.com/"):
-                info["html_url"] = hu
-            # 只接受精确命名的当前架构安装包（去掉旧版「任一同平台包」兜底）
-            want = "fnmonitor-%s-%s.fpk" % (latest, arch)
-            for a in rel.get("assets") or []:
-                if str(a.get("name")) == want:
-                    url = str(a.get("browser_download_url") or "")
-                    if not url.startswith("https://github.com/"):
-                        break
-                    digest = str(a.get("digest") or "").lower()
-                    digest = digest[7:] if digest.startswith("sha256:") else ""
-                    src = "github"
-                    if not _SHA256_RE.match(digest):
-                        digest, src = self._fnpack_sha256(latest, arch), "fnpack.json"
-                    info["asset"] = {"name": want, "size": int(a.get("size") or 0),
-                                     "download_url": url,
-                                     "digest": digest if _SHA256_RE.match(digest or "") else "",
-                                     "digest_source": src if digest else ""}
-                    break
-        except Exception as e:
-            info["error"] = str(e)[:300]
+        api_err = ""
+        # 首次或熔断到期才打 API。API 能给更新说明和资产 digest，但配额只有 60 次/小时
+        # （未认证、按 IP 算），家用宽带多台设备共用出口时很容易打满，表现出来就是
+        # 「检查失败：HTTP Error 403: rate limit exceeded」。
+        if time.time() >= self._api_block_until:
+            try:
+                self._apply_release(self._api_release(), arch, info)
+            except Exception as e:
+                api_err = str(e)[:300]
+                low = api_err.lower()
+                if "403" in api_err or "429" in api_err or "rate limit" in low:
+                    # 配额已耗尽，继续重试只会更长地锁住 IP。半小时内改走网页通道。
+                    self._api_block_until = time.time() + 1800
+        if not info["ok"]:
+            red_err = self._apply_redirect(arch, info)
+            if info["ok"]:
+                info["error"] = ""      # 降级成功：版本号拿到了，就不算检查失败
+            else:
+                info["error"] = api_err or red_err or "检查失败"
+
         with self._lock:
             self._cache = dict(info)
             self._last_check = time.time()

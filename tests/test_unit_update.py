@@ -227,15 +227,142 @@ class UpdateSafetyTest(unittest.TestCase):
         body = json.dumps({"apps": {"fnmonitor": {"releases": {"9.9.9": {"packages": {"x86": {"sha256": self.good},
                                                                                        "arm": {"sha256": "nothex"}}}}}}}).encode()
         with mock.patch("urllib.request.urlopen", lambda req, timeout=15: FakeResp(body)):
-            self.assertEqual(self.um._fnpack_sha256("9.9.9", "x86"), self.good)
-            self.assertEqual(self.um._fnpack_sha256("9.9.9", "arm"), "")
-            self.assertEqual(self.um._fnpack_sha256("1.2.3", "x86"), "")
+            self.assertEqual(self.um._official_sha256("9.9.9", "x86"), self.good)
+            self.assertEqual(self.um._official_sha256("9.9.9", "arm"), "")
+            self.assertEqual(self.um._official_sha256("1.2.3", "x86"), "")
 
     def test_check_offline_is_clean(self):
         info = self.um.check(force=True)
         self.assertFalse(info["ok"])
         self.assertTrue(info["error"])
         json.dumps(info)
+
+
+
+class TagResp(io.BytesIO):
+    """带 geturl() 的响应替身：`_latest_tag()` 靠跳转后的地址取 tag。"""
+
+    def __init__(self, url, body=b""):
+        super().__init__(body)
+        self._url = url
+
+    def geturl(self):
+        return self._url
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+class UpdateCheckFallbackTest(unittest.TestCase):
+    """GitHub API 403 rate limit exceeded 时不能报「检查失败」。
+
+    未认证的 api.github.com 是每 IP 每小时 60 次，家用宽带多台设备共用出口时很容易
+    打满。此时应改走 `/releases/latest` 的 302 跳转（走网页侧、不吃配额）拿版本号，
+    校验值从仓库里的 release-index.json 取，并且把 API 熔断半小时免得继续白白消耗。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix="fnm-updchk-")
+        app = os.path.join(cls.tmp, "pkg", "app")
+        os.makedirs(app)
+        shutil.copy2(SERVER_PY, os.path.join(app, "server.py"))
+        shutil.copy2(os.path.join(os.path.dirname(os.path.dirname(SERVER_PY)), "manifest"),
+                     os.path.join(cls.tmp, "pkg", "manifest"))
+        spec = importlib.util.spec_from_file_location("fnm_server_chk", os.path.join(app, "server.py"))
+        cls.S = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.S)
+
+    @classmethod
+    def tearDownClass(cls):
+        sys.modules.pop("fnm_server_chk", None)
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    GOOD = "a" * 64
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp(dir=self.tmp)
+        self.um = self.S.UpdateManager(self.d)
+        self.calls = []
+
+    def _opener(self, api="403", tag="v9.9.9", idx_sha=None, idx_404=False):
+        """按 URL 分派的 urlopen 替身。api=403/off，tag 为跳转后的 tag。"""
+        def fake(req, timeout=0):
+            url = getattr(req, "full_url", str(req))
+            if "api.github.com" in url:
+                self.calls.append("api")
+                if api == "403":
+                    raise OSError("HTTP Error 403: rate limit exceeded")
+                raise OSError("network disabled")
+            if "/releases/latest" in url:
+                self.calls.append("redirect")
+                if not tag:
+                    raise OSError("network disabled")
+                return TagResp("https://github.com/%s/releases/tag/%s" % (self.S.UPDATE_REPO, tag))
+            if url.endswith("release-index.json"):
+                self.calls.append("index")
+                if idx_404 or idx_sha is None:
+                    raise OSError("404")
+                return FakeResp(json.dumps({"releases": {"9.9.9": {"x86": {"sha256": idx_sha}}}}).encode())
+            if url.endswith("fnpack.json"):
+                self.calls.append("fnpack")
+                raise OSError("404")
+            raise OSError("unexpected %s" % url)
+        return fake
+
+    def test_api_403_falls_back_to_redirect(self):
+        with mock.patch("urllib.request.urlopen", self._opener(idx_sha=self.GOOD)):
+            info = self.um.check(force=True)
+        self.assertTrue(info["ok"], info)
+        self.assertEqual(info["error"], "")            # 降级成功不算失败
+        self.assertEqual(info["latest"], "9.9.9")
+        self.assertEqual(info["asset"]["digest"], self.GOOD)
+        self.assertEqual(info["asset"]["digest_source"], "release-index.json")
+        self.assertTrue(info["asset"]["download_url"].startswith(
+            "https://github.com/%s/releases/download/v9.9.9/" % self.S.UPDATE_REPO))
+        self.assertEqual(info["asset"]["name"], "fnmonitor-9.9.9-%s.fpk" % info["arch"])
+
+    def test_api_403_trips_breaker(self):
+        with mock.patch("urllib.request.urlopen", self._opener(idx_sha=self.GOOD)):
+            self.um.check(force=True)
+            self.um.check(force=True)                  # 30 分钟缓存被 force 绕过
+        self.assertEqual(self.calls.count("api"), 1)   # 熔断后不再打 API
+        self.assertGreaterEqual(self.calls.count("redirect"), 1)
+
+    def test_both_channels_down_reports_error(self):
+        with mock.patch("urllib.request.urlopen", self._opener(tag="")):
+            info = self.um.check(force=True)
+        self.assertFalse(info["ok"])
+        self.assertTrue(info["error"])
+        self.assertIn("403", info["error"])
+
+    def test_redirect_without_index_has_no_asset(self):
+        with mock.patch("urllib.request.urlopen", self._opener(idx_sha=None)):
+            info = self.um.check(force=True)
+        self.assertTrue(info["ok"])
+        self.assertEqual(info["latest"], "9.9.9")
+        self.assertIsNone(info["asset"])               # 没官方 sha256 就不给下载入口
+
+    def test_official_sha256_prefers_release_index(self):
+        with mock.patch("urllib.request.urlopen", self._opener(idx_sha=self.GOOD)):
+            self.assertEqual(self.um._official_sha256("9.9.9", "x86"), self.GOOD)
+        self.assertNotIn("fnpack", self.calls)         # 索引命中就不读 fnpack
+
+    def test_official_sha256_falls_back_to_fnpack(self):
+        body = json.dumps({"apps": {"fnmonitor": {"releases": {
+            "9.9.9": {"packages": {"x86": {"sha256": self.GOOD}}}}}}}).encode()
+
+        def fake(req, timeout=0):
+            url = getattr(req, "full_url", str(req))
+            if url.endswith("release-index.json"):
+                raise OSError("404")
+            return FakeResp(body)
+
+        with mock.patch("urllib.request.urlopen", fake):
+            self.assertEqual(self.um._official_sha256("9.9.9", "x86"), self.GOOD)
 
 
 if __name__ == "__main__":

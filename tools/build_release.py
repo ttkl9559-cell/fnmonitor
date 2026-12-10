@@ -29,11 +29,13 @@ fork 维护者通常既想用自己的 GitHub Release 做「应用内一键更�
 
 import argparse
 import hashlib
+import json
 import os
 import re
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -229,6 +231,37 @@ def collect(version):
     return out
 
 
+def update_release_index(version, rows):
+    """把本版本的 sha256 追加进 release-index.json。
+
+    在线更新在 GitHub API 限流（403 rate limit exceeded）时走 /releases/latest 的
+    302 跳转拿版本号，校验值就从这份索引读——raw.githubusercontent.com 不受 API
+    配额限制。索引随仓库一起推送，改完记得 commit + push，否则线上读到的是旧版。"""
+    path = os.path.join(ROOT, "release-index.json")
+    data = {}
+    if os.path.isfile(path):
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f) or {}
+        except Exception:
+            data = {}
+    data.setdefault("schema", 1)
+    data.setdefault("repo", "")
+    data.setdefault("desc", "fnmonitor 安装包官方 SHA256 索引。更新检查在 GitHub API 限流时"
+                            "从这里取校验值（raw.githubusercontent.com 不受 API 配额限制）。")
+    rels = data.setdefault("releases", {})
+    entry = rels.setdefault(version, {})
+    for name, size, sha in rows:
+        m = re.match(r"^fnmonitor-\d+[\d.]*-(x86|arm)\.fpk$", name)
+        if m:
+            entry[m.group(1)] = {"sha256": sha, "size": size}
+    data["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S+08:00")
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+        f.write("\n")
+    print("校验索引：release-index.json 已写入 %s（记得随 tag 一起提交推送）" % version)
+
+
 # ---------------------------------------------------------------- 入口
 def main():
     ap = argparse.ArgumentParser(description="注入发版差异并构建 fpk（不写回 git）")
@@ -274,6 +307,7 @@ def main():
         return 1
 
     rows = collect(args.version)
+    update_release_index(args.version, rows)
     print("\n产物：")
     for name, size, sha in rows:
         print("  %-30s %10s 字节  sha256=%s" % (name, "{:,}".format(size), sha))

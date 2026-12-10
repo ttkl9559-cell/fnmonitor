@@ -1,0 +1,68 @@
+{
+ "schema": 1,
+ "repo": "ttkl9559-cell/fnmonitor",
+ "desc": "fnmonitor 安装包官方 SHA256 索引。更新检查在 GitHub API 限流时从这里取校验值（raw.githubusercontent.com 不受 API 配额限制）。每个版本发出来时自动追加。",
+ "updated_at": "2026-12-10T16:29:24+08:00",
+ "releases": {
+  "2.21.2": {
+   "arm": {
+    "sha256": "e076f1e25fe6543a9096438061fe3a911f9c849577e42a0ee47db5fa253bd854",
+    "size": 634867
+   },
+   "x86": {
+    "sha256": "0daff6185c5725787c3bb839055286ad14192572b7bbc6f649f12ea0ec50b67f",
+    "size": 634867
+   }
+  },
+  "2.21.3": {
+   "arm": {
+    "sha256": "d9e4536caf9703b942b9184e6afc429253163369ba1e496a1dc34ebfb7ab9a89",
+    "size": 635553
+   },
+   "x86": {
+    "sha256": "4f618a7b8a8dc6f4168e84693fb8e09bc06d5ce5bb015b0c6ff9b28ac3106c92",
+    "size": 635549
+   }
+  },
+  "2.21.4": {
+   "arm": {
+    "sha256": "aae51764f336601d36459c9699bd4063d87803a03c4dd1712f401c60bc7d73d3",
+    "size": 635925
+   },
+   "x86": {
+    "sha256": "d0e8666ffdaee5713f98660c2996a8bd6c0f2fbca1d52c265de5f8a900e3346a",
+    "size": 635919
+   }
+  },
+  "2.21.5": {
+   "arm": {
+    "sha256": "24e750f8a9c397f485c592f3980cc73cab6d334f36714b6c5e6b41d0a60ba166",
+    "size": 637176
+   },
+   "x86": {
+    "sha256": "1d1684889522c79136e3e0510567de27ee7ad6ee8d7a78bfd4a760478468f761",
+    "size": 637179
+   }
+  },
+  "2.21.6": {
+   "arm": {
+    "sha256": "e976ebfca08f16b2fa5ae5bc40bcd75799cec7a15ad3ee01b6b0416f685f65f6",
+    "size": 638250
+   },
+   "x86": {
+    "sha256": "2e5d1ab3abc2488b7611e1056ed82bcf8441c76714f30d56fb174ad5644e3339",
+    "size": 638253
+   }
+  },
+  "2.21.7": {
+   "x86": {
+    "sha256": "6f821ad6392e9d262ea3577b5e48a3a7311574e79e6247decdca2c5dcac9dbc2",
+    "size": 639568
+   },
+   "arm": {
+    "sha256": "166a3f078c59fcaa142d933d392ccdd0380440b009d2a83d5aabdfd11da3d38b",
+    "size": 639569
+   }
+  }
+ }
+}
